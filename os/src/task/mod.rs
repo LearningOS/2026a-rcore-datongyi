@@ -14,9 +14,10 @@ mod switch;
 #[allow(clippy::module_inception)]
 mod task;
 
-use crate::config::MAX_APP_NUM;
 use crate::loader::{get_num_app, init_app_cx};
 use crate::sync::UPSafeCell;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use lazy_static::*;
 use switch::__switch;
 pub use task::{TaskControlBlock, TaskStatus};
@@ -42,7 +43,7 @@ pub struct TaskManager {
 /// Inner of Task Manager
 pub struct TaskManagerInner {
     /// task list
-    tasks: [TaskControlBlock; MAX_APP_NUM],
+    tasks: Vec<TaskControlBlock>,
     /// id of current `Running` task
     current_task: usize,
 }
@@ -51,13 +52,13 @@ lazy_static! {
     /// Global variable: TASK_MANAGER
     pub static ref TASK_MANAGER: TaskManager = {
         let num_app = get_num_app();
-        let mut tasks = [TaskControlBlock {
-            task_cx: TaskContext::zero_init(),
-            task_status: TaskStatus::UnInit,
-        }; MAX_APP_NUM];
-        for (i, task) in tasks.iter_mut().enumerate() {
-            task.task_cx = TaskContext::goto_restore(init_app_cx(i));
-            task.task_status = TaskStatus::Ready;
+        let mut tasks = Vec::with_capacity(num_app);
+        for i in 0..num_app {
+            tasks.push(TaskControlBlock {
+                task_cx: TaskContext::goto_restore(init_app_cx(i)),
+                task_status: TaskStatus::Ready,
+                syscall_times: BTreeMap::new(),
+            });
         }
         TaskManager {
             num_app,
@@ -135,6 +136,27 @@ impl TaskManager {
             panic!("All applications completed!");
         }
     }
+
+    /// Record one invocation of `syscall_id` for the current task.
+    fn record_syscall(&self, syscall_id: usize) {
+        let mut inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        *inner.tasks[current]
+            .syscall_times
+            .entry(syscall_id)
+            .or_insert(0) += 1;
+    }
+
+    /// Get the invocation count of `syscall_id` for the current task.
+    fn get_syscall_count(&self, syscall_id: usize) -> usize {
+        let inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        inner.tasks[current]
+            .syscall_times
+            .get(&syscall_id)
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 /// Run the first task in task list.
@@ -168,4 +190,14 @@ pub fn suspend_current_and_run_next() {
 pub fn exit_current_and_run_next() {
     mark_current_exited();
     run_next_task();
+}
+
+/// Record one syscall invocation for the current task.
+pub fn record_current_syscall(syscall_id: usize) {
+    TASK_MANAGER.record_syscall(syscall_id);
+}
+
+/// Get the invocation count of a syscall for the current task.
+pub fn get_current_syscall_count(syscall_id: usize) -> usize {
+    TASK_MANAGER.get_syscall_count(syscall_id)
 }
