@@ -233,6 +233,32 @@ impl MemorySet {
     pub fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
         self.page_table.translate(vpn)
     }
+    /// Map a framed area for sys_mmap (wip: overlap check and munmap pending)
+    pub fn mmap(&mut self, start: usize, len: usize, port: usize) -> isize {
+        if port & !0x7 != 0 || port & 0x7 == 0 {
+            return -1;
+        }
+        let start_va = VirtAddr::from(start);
+        if !start_va.aligned() {
+            return -1;
+        }
+        if len == 0 {
+            return 0;
+        }
+        let end_va = VirtAddr::from(start + len);
+        let mut perm = MapPermission::U;
+        if port & 0x1 != 0 {
+            perm |= MapPermission::R;
+        }
+        if port & 0x2 != 0 {
+            perm |= MapPermission::W;
+        }
+        if port & 0x4 != 0 {
+            perm |= MapPermission::X;
+        }
+        self.insert_framed_area(start_va, end_va, perm);
+        0
+    }
     /// shrink the area to new_end
     #[allow(unused)]
     pub fn shrink_to(&mut self, start: VirtAddr, new_end: VirtAddr) -> bool {
