@@ -271,6 +271,119 @@ impl MemorySet {
         self.areas.clear();
     }
 
+    /// Map a framed virtual memory region for `sys_mmap`.
+    pub fn mmap(&mut self, start: usize, len: usize, port: usize) -> isize {
+        if port & !0x7 != 0 || port & 0x7 == 0 {
+            return -1;
+        }
+        let start_va = VirtAddr::from(start);
+        if !start_va.aligned() {
+            return -1;
+        }
+        if len == 0 {
+            return 0;
+        }
+        let end_va = match start.checked_add(len) {
+            Some(end) => VirtAddr::from(end),
+            None => return -1,
+        };
+        let start_vpn = start_va.floor();
+        let end_vpn = end_va.ceil();
+        if start_vpn > end_vpn {
+            return -1;
+        }
+        for vpn in VPNRange::new(start_vpn, end_vpn) {
+            if let Some(pte) = self.page_table.translate(vpn) {
+                if pte.is_valid() {
+                    return -1;
+                }
+            }
+        }
+        let mut perm = MapPermission::U;
+        if port & 0x1 != 0 {
+            perm |= MapPermission::R;
+        }
+        if port & 0x2 != 0 {
+            perm |= MapPermission::W;
+        }
+        if port & 0x4 != 0 {
+            perm |= MapPermission::X;
+        }
+        self.insert_framed_area(start_va, end_va, perm);
+        0
+    }
+
+    /// Unmap a virtual memory region for `sys_munmap`.
+    pub fn munmap(&mut self, start: usize, len: usize) -> isize {
+        let start_va = VirtAddr::from(start);
+        if !start_va.aligned() {
+            return -1;
+        }
+        if len == 0 {
+            return 0;
+        }
+        let end_va = match start.checked_add(len) {
+            Some(end) => VirtAddr::from(end),
+            None => return -1,
+        };
+        let start_vpn = start_va.floor();
+        let end_vpn = end_va.ceil();
+        if start_vpn > end_vpn {
+            return -1;
+        }
+        for vpn in VPNRange::new(start_vpn, end_vpn) {
+            match self.page_table.translate(vpn) {
+                Some(pte) if pte.is_valid() => {}
+                _ => return -1,
+            }
+        }
+        let old_areas = core::mem::take(&mut self.areas);
+        let mut new_areas = Vec::with_capacity(old_areas.len());
+        for mut area in old_areas {
+            let a_start = area.vpn_range.get_start();
+            let a_end = area.vpn_range.get_end();
+            if a_end <= start_vpn || a_start >= end_vpn {
+                new_areas.push(area);
+                continue;
+            }
+            let ov_start = a_start.max(start_vpn);
+            let ov_end = a_end.min(end_vpn);
+            for vpn in VPNRange::new(ov_start, ov_end) {
+                area.unmap_one(&mut self.page_table, vpn);
+            }
+            if a_start < ov_start {
+                let mut left_frames = BTreeMap::new();
+                for vpn in VPNRange::new(a_start, ov_start) {
+                    if let Some(frame) = area.data_frames.remove(&vpn) {
+                        left_frames.insert(vpn, frame);
+                    }
+                }
+                new_areas.push(MapArea {
+                    vpn_range: VPNRange::new(a_start, ov_start),
+                    data_frames: left_frames,
+                    map_type: area.map_type,
+                    map_perm: area.map_perm,
+                });
+            }
+            if ov_end < a_end {
+                let mut right_frames = BTreeMap::new();
+                for vpn in VPNRange::new(ov_end, a_end) {
+                    if let Some(frame) = area.data_frames.remove(&vpn) {
+                        right_frames.insert(vpn, frame);
+                    }
+                }
+                new_areas.push(MapArea {
+                    vpn_range: VPNRange::new(ov_end, a_end),
+                    data_frames: right_frames,
+                    map_type: area.map_type,
+                    map_perm: area.map_perm,
+                });
+            }
+        }
+        self.areas = new_areas;
+        0
+    }
+
     /// shrink the area to new_end
     #[allow(unused)]
     pub fn shrink_to(&mut self, start: VirtAddr, new_end: VirtAddr) -> bool {
