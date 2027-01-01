@@ -200,7 +200,7 @@ impl TaskControlBlock {
                     heap_bottom: parent_inner.heap_bottom,
                     program_brk: parent_inner.program_brk,
                     priority: 16,
-                    stride: 0,
+                    stride: parent_inner.stride,
                 })
             },
         });
@@ -226,6 +226,7 @@ impl TaskControlBlock {
         let pid_handle = pid_alloc();
         let kernel_stack = kstack_alloc();
         let kernel_stack_top = kernel_stack.get_top();
+        let parent_stride = self.inner_exclusive_access().stride;
         let task_control_block = Arc::new(TaskControlBlock {
             pid: pid_handle,
             kernel_stack,
@@ -242,7 +243,7 @@ impl TaskControlBlock {
                     heap_bottom: user_sp,
                     program_brk: user_sp,
                     priority: 16,
-                    stride: 0,
+                    stride: parent_stride,
                 })
             },
         });

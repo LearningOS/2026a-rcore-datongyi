@@ -187,7 +187,7 @@ pub fn sys_set_priority(prio: isize) -> isize {
         current_task().unwrap().pid.0,
         prio
     );
-    if prio < 1 {
+    if prio < 2 {
         return -1;
     }
     current_task()

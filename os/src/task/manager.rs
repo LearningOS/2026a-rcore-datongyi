@@ -6,6 +6,12 @@ use alloc::sync::Arc;
 use lazy_static::*;
 
 const BIG_STRIDE: usize = isize::MAX as usize;
+
+/// Compare two wrapping stride values using signed difference.
+#[inline]
+fn stride_lt(a: usize, b: usize) -> bool {
+    (a.wrapping_sub(b) as isize) < 0
+}
 ///A array of `TaskControlBlock` that is thread-safe
 pub struct TaskManager {
     ready_queue: VecDeque<Arc<TaskControlBlock>>,
@@ -32,7 +38,7 @@ impl TaskManager {
         let mut min_stride = self.ready_queue[0].inner_exclusive_access().stride;
         for (idx, task) in self.ready_queue.iter().enumerate().skip(1) {
             let stride = task.inner_exclusive_access().stride;
-            if stride < min_stride {
+            if stride_lt(stride, min_stride) {
                 min_stride = stride;
                 min_idx = idx;
             }
